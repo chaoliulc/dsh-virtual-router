@@ -1,0 +1,10 @@
+- insert:
+    - id: dsh-virtual-router
+      name: dsh-virtual-router
+      config:
+        enabled: true
+        modelChain: []
+        cooldownMs: 600000
+        triggerCodes: ['402', '429']
+        # 模型不存在（model not found）时是否自动加入冷却池；默认关闭
+        coolDeadModels: false

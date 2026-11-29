@@ -1,0 +1,62 @@
+{
+  "name": "dsh-virtual-router",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness 虚拟聚合路由插件：对外暴露 virtual-router/auto，自动扫描本地模型，按策略降级切换，带冷却池与用量统计面板",
+  "license": "MIT",
+  "author": "dsh-virtual-router contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chaoliulc/dsh-virtual-router.git"
+  },
+  "bugs": {
+    "url": "https://github.com/chaoliulc/dsh-virtual-router/issues"
+  },
+  "homepage": "https://github.com/chaoliulc/dsh-virtual-router#readme",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "llm",
+    "router",
+    "failover",
+    "virtual-model"
+  ],
+  "type": "module",
+  "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./client": "./dist/client.js",
+    "./shared": "./dist/shared.js",
+    "./package.json": "./package.json"
+  },
+  "packageManager": "pnpm@9.12.3",
+  "scripts": {
+    "build": "tsc && node scripts/postbuild.mjs",
+    "test": "node test/smoke.mjs && node test/smoke2.mjs && node test/smoke3.mjs && node test/smoke5.mjs && node test/smoke6.mjs && node test/smoke7.mjs && node test/smoke8.mjs && node test/smoke9.mjs && node test/smoke10.mjs && node test/smoke11.mjs && node test/smoke12.mjs && node test/smoke13.mjs && node test/smoke14.mjs && node test/smoke15.mjs && node test/smoke16.mjs && node test/smoke17.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.19.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings-plugins"
+      ]
+    }
+  },
+  "files": [
+    "dist/index.js",
+    "dist/client.js",
+    "dist/shared.js",
+    "cordis.patch.yml"
+  ]
+}

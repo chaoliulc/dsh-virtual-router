@@ -1,0 +1,16 @@
+node_modules
+.DS_Store
+
+# 运行期状态与凭据（绝不入库）
+state.json
+**/dsh-virtual-router/state.json
+.env
+.env.*
+*.log
+*.tgz
+
+# 编辑器/系统临时文件
+*.bak
+*.orig
+.vscode/
+.idea/
