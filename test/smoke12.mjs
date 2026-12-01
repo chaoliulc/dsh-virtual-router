@@ -7,7 +7,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import http from 'node:http'
+import { createHostCtx } from './helpers.mjs'
 
 const mod = await import('../dist/index.js')
 
@@ -70,12 +70,9 @@ const OPENCODE_MSG = OPENCODE_MSG_TEMPLATE.replace('{RECOVERY}', FUTURE_RECOVERY
   fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'),
     JSON.stringify({ seqChain: ['opencode/big-pickle', 'kilo/other'] }))
 
-  const handlers = []
   const tried = []
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_i, a) { adapter = a },
       listProviders: () => ['opencode', 'kilo'],
@@ -94,18 +91,11 @@ const OPENCODE_MSG = OPENCODE_MSG_TEMPLATE.replace('{RECOVERY}', FUTURE_RECOVERY
         })()
       },
     },
-    webServer: { register: (r) => handlers.push(r) },
-  }, {})
+  })
+  mod.apply(host.ctx, {})
   await new Promise((r) => setTimeout(r, 80))
 
-  const rpc = (ep, p) => new Promise((res) => {
-    const h = handlers.find((x) => x.path === '/virtual-router')
-    const req = new http.IncomingMessage(null)
-    req.method = 'POST'; req.url = '/virtual-router/' + ep
-    req.headers = { 'content-type': 'application/json' }
-    const rs = { writeHead() {}, end(b) { res(JSON.parse(b)) } }
-    req.push(JSON.stringify(p ?? null)); req.push(null); h.handler(req, rs)
-  })
+  const rpc = host.rpc
   const drain = async (s) => { const o = []; for await (const c of s) o.push(c); return o }
 
   const r1 = await drain(adapter.stream({ provider: 'virtual-router', model: 'auto' }))

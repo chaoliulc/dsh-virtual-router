@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import http from 'node:http'
+import { createHostCtx } from './helpers.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dshvr-smoke5-'))
 process.env.DSH_HOME = home
@@ -12,11 +12,8 @@ fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'), JSON.strin
 
 const mod = await import('../dist/index.js')
 let adapter = null
-const handlers = []
 let failMode = 'provider-error' // 'provider-error' | 'transient'
-mod.apply({
-  logger: { info() {}, warn() {}, error() {} },
-  effect: (fn) => fn(),
+const host = createHostCtx({
   llm: {
     registerAdapter(_ids, a) { adapter = a },
     listProviders: () => ['mock'],
@@ -32,20 +29,9 @@ mod.apply({
       throw err
     },
   },
-  webServer: { register: (r) => handlers.push(r) },
-}, {})
-
-function rpc(endpoint, payload) {
-  return new Promise((resolve) => {
-    const h = handlers.find((x) => x.path === '/virtual-router')
-    const req = new http.IncomingMessage(null)
-    req.method = 'POST'; req.url = '/virtual-router/' + endpoint
-    req.headers = { 'content-type': 'application/json' }
-    const res = { writeHead() {}, end(body) { resolve(JSON.parse(body)) } }
-    req.push(JSON.stringify(payload ?? null)); req.push(null)
-    h.handler(req, res)
-  })
-}
+})
+mod.apply(host.ctx, {})
+const rpc = host.rpc
 
 let pass = 0, failCount = 0
 function check(name, cond) {

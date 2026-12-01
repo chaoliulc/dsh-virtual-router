@@ -11,14 +11,11 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback } = React;
 
     const name = 'dsh-virtual-router';
-    // slots 是必需（注册设置分区）；locale / connection 为可选，用 ctx.get() 判空，
-    // 避免任一服务缺失导致整个客户端插件不激活。
     const inject = ['slots'];
     const RPC_CHANNEL = '/virtual-router';
 
     const CSS_ID = 'dsh-virtual-router-style';
-    // 颜色/圆角/字体全部走宿主主题令牌（--dsw-alias-* 等），随明暗主题自动切换；
-    // 每个 var() 带 fallback，避免令牌缺失时无样式。
+    // 颜色/圆角/字体全部走宿主主题令牌（--dsw-alias-*），随明暗主题自动切换；每个 var() 带 fallback
     const CSS = `
       .dshvr-root {
         display: flex; flex-direction: column; min-height: 0; box-sizing: border-box;
@@ -29,7 +26,6 @@ window.__ModuleLoader__.load({
         line-height: 1.55;
       }
 
-      /* ── 区块：卡片化分组 ── */
       .dshvr-section {
         margin-bottom: 18px; padding: 14px 16px;
         border-radius: var(--dsw-radius-sm, 8px);
@@ -53,7 +49,6 @@ window.__ModuleLoader__.load({
       .dshvr-muted { color: var(--dsw-alias-label-tertiary, #8b8b8b); line-height: 1.55; font-size: 12px; }
       .dshvr-hint { color: var(--dsw-alias-label-tertiary, #8b8b8b); font-size: 11px; line-height: 1.6; margin: 2px 0 10px; }
 
-      /* ── 按钮 ── */
       .dshvr-btn {
         min-height: 30px; padding: 5px 12px; font-size: 12px; cursor: pointer;
         border-radius: var(--dsw-radius-xs, 4px);
@@ -70,7 +65,6 @@ window.__ModuleLoader__.load({
       }
       .dshvr-btn:disabled { opacity: 0.45; cursor: not-allowed; }
       .dshvr-mini { min-height: 24px; padding: 2px 8px; font-size: 11px; }
-      /* 主按钮：强调保存类操作 */
       .dshvr-btn-primary {
         background: var(--dsw-alias-link, #4c9aff);
         border-color: var(--dsw-alias-link, #4c9aff);
@@ -81,7 +75,6 @@ window.__ModuleLoader__.load({
         filter: brightness(1.1);
       }
 
-      /* ── 输入 ── */
       .dshvr-field { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
       .dshvr-field > label {
         font-size: 12px; white-space: nowrap; flex: 0 0 150px;
@@ -105,7 +98,6 @@ window.__ModuleLoader__.load({
       /* 让输入框在 flex 行内可收缩，避免把相邻按钮挤成竖排文字 */
       .dshvr-row > .dshvr-input { flex: 1 1 auto; width: auto; }
 
-      /* ── 复选行 ── */
       .dshvr-check-row {
         display: flex; align-items: center; gap: 8px;
         padding: 8px 10px; margin: 0 0 6px;
@@ -141,7 +133,6 @@ window.__ModuleLoader__.load({
         font-size: 11px; margin-top: 4px; line-height: 1.55; overflow-wrap: anywhere;
       }
 
-      /* ── 状态徽标 ── */
       .dshvr-kind {
         font-size: 10px; font-weight: 600; padding: 2px 7px;
         border-radius: 999px; letter-spacing: 0.2px;
@@ -162,15 +153,14 @@ window.__ModuleLoader__.load({
       .dshvr-row { display: flex; gap: 8px; align-items: center; margin: 8px 0 0; flex-wrap: wrap; }
       .dshvr-row label { font-size: 12px; white-space: nowrap; }
 
-      /* ── 分段控件（策略切换）── */
       .dshvr-tabs {
         display: inline-flex; flex-wrap: wrap; gap: 2px; margin: 0 0 10px;
-        padding: 3px; border-radius: 999px;
+        padding: 3px; border-radius: var(--dsw-radius-sm, 8px);
         background: var(--dsw-alias-bg-base, #1a1a1a);
         border: 1px solid var(--dsw-alias-border-l2, #2c2c2c);
       }
       .dshvr-tab {
-        padding: 5px 14px; border-radius: 999px; font-size: 12px; cursor: pointer;
+        padding: 5px 14px; border-radius: var(--dsw-radius-xs, 4px); font-size: 12px; cursor: pointer;
         border: 1px solid transparent; background: transparent;
         color: var(--dsw-alias-label-tertiary, #999);
         font-family: inherit; font-weight: 500;
@@ -196,7 +186,6 @@ window.__ModuleLoader__.load({
       }
       .dshvr-scroll::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-scrollbar-hover-l1, #4a4a4a); }
 
-      /* ── 模型行 ── */
       .dshvr-model {
         display: flex; align-items: center; gap: 9px; padding: 7px 10px; margin: 0 0 4px;
         border-radius: var(--dsw-radius-xs, 4px);
@@ -216,7 +205,7 @@ window.__ModuleLoader__.load({
       }
       .dshvr-tag {
         font-size: 10px; font-weight: 500; padding: 2px 7px;
-        border-radius: 999px;
+        border-radius: var(--dsw-radius-xs, 4px);
         background: color-mix(in srgb, var(--dsw-alias-link, #4c9aff) 15%, transparent);
         color: var(--dsw-alias-link, #8ab4ff);
         flex: 0 0 auto;
@@ -236,7 +225,6 @@ window.__ModuleLoader__.load({
       .dshvr-warn { color: var(--dsw-alias-state-warn-primary, #e6a23c); font-size: 12px; }
       .dshvr-err { color: var(--dsw-alias-state-error-primary, #ff7875); font-size: 12px; }
 
-      /* ── 当前模型高亮卡 ── */
       .dshvr-cur {
         padding: 11px 13px; margin-bottom: 12px;
         border-radius: var(--dsw-radius-sm, 8px);
@@ -250,7 +238,6 @@ window.__ModuleLoader__.load({
         margin: 3px 0;
       }
 
-      /* ── 统计概览卡片 ── */
       .dshvr-stats {
         display: grid; gap: 8px; margin: 0 0 14px;
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -275,7 +262,6 @@ window.__ModuleLoader__.load({
       .dshvr-stat-value.fail { color: var(--dsw-alias-state-error-primary, #ff7875); }
       .dshvr-stat-sub { font-size: 10px; color: var(--dsw-alias-label-tertiary, #777); margin-top: 3px; }
 
-      /* ── 表格 ── */
       .dshvr-th, .dshvr-td {
         display: grid; grid-template-columns: minmax(0,1fr) 56px 56px 84px 84px 66px;
         gap: 8px; align-items: center; padding: 7px 8px; font-size: 12px;
@@ -379,7 +365,7 @@ window.__ModuleLoader__.load({
       const ctx = props.ctx;
       const [state, setState] = useState({ loading: true, data: null, error: null });
       const [busy, setBusy] = useState('');
-      const [chain, setChain] = useState([]);          // 本地编辑中的降级顺序
+      const [chain, setChain] = useState([]);
       const [activeProvider, setActiveProvider] = useState('');
       const [dirty, setDirty] = useState(false);
 
@@ -403,12 +389,11 @@ window.__ModuleLoader__.load({
 
       useEffect(function() { return load(); }, [load]);
 
-      // 首次进入设置页自动重新扫描一次，避免 provider / 模型列表不全
+      // 首次进入自动重新扫描一次，避免模型列表不全
       useEffect(function() {
         doRpc('rescan', null, true);
       }, []);
 
-      // 冷却池剩余时间每秒倒计时刷新（仅在冷却池非空时启动，避免空池无谓重渲染）
       const [coolTick, setCoolTick] = useState(0);
       const hasCooling = !!state.data && Array.isArray(state.data.cooling) && state.data.cooling.length > 0;
       useEffect(function() {
@@ -440,13 +425,11 @@ window.__ModuleLoader__.load({
       }
 
       const disabledSet = new Set(data.runtimeConfig.disabledModels || []);
-      // coolTick 每秒触发重渲染，让前端按 coolUntil - Date.now() 真实倒计时
       void coolTick;
       const coolingUntilMap = new Map((data.cooling || []).map(function(c) { return [c.modelId, c.coolUntil]; }));
       const extraList = data.runtimeConfig.extraModels || [];
       const extraSet = new Set(extraList);
 
-      // 合并「扫描结果 + 手动追加」，按 provider 分组
       const allModels = [];
       (data.pool || []).forEach(function(id) { if (allModels.indexOf(id) < 0) allModels.push(id); });
       extraList.forEach(function(id) { if (allModels.indexOf(id) < 0) allModels.push(id); });
@@ -567,7 +550,6 @@ window.__ModuleLoader__.load({
         );
       });
 
-      // 冷却池：模型 + 剩余恢复时间 + 进池原因
       const KIND_LABEL = { bench: '额度/鉴权', throttle: '限流', transient: '抖动', 'no-failover': '请求错误' };
       function reasonText(c) {
         const r = c.reason
@@ -599,7 +581,6 @@ window.__ModuleLoader__.load({
       });
 
       return el('div', { className: 'dshvr-root' },
-        // ① 参数：高频调整项，放在最前方便于找到
         el('div', { className: 'dshvr-section' },
           el('h3', { className: 'dshvr-title' }, '参数'),
           el('div', { className: 'dshvr-field' },
@@ -612,8 +593,7 @@ window.__ModuleLoader__.load({
               id: 'dshvr-cooldead',
               type: 'checkbox',
               className: 'dshvr-check',
-              // 勾选/取消立即保存，不需要再点「保存参数」。
-              // 用 checked（受控）而非 defaultChecked，保证与后端状态一致。
+              // 受控 + 立即保存，与后端状态保持一致
               checked: !!data.runtimeConfig.coolDeadModels,
               disabled: busy === 'setConfig',
               onChange: function(ev) {
@@ -656,7 +636,6 @@ window.__ModuleLoader__.load({
             }, '保存参数')),
         ),
 
-        // ② 模型池：按 provider 分组，默认选中第一个
         el('div', { className: 'dshvr-section' },
           el('h3', { className: 'dshvr-title' }, '模型池'),
           el('div', { className: 'dshvr-muted' },
@@ -688,7 +667,6 @@ window.__ModuleLoader__.load({
               + ' / ' + modelRows.length)),
           el('div', { className: 'dshvr-scroll' },
             modelRows.length ? modelRows : el('div', { className: 'dshvr-muted' }, '该 provider 下暂无模型')),
-          // 手动追加外部模型（格式：provider/model）
           el('div', { className: 'dshvr-row' },
             el('input', {
               id: 'dshvr-extra-model',
@@ -720,7 +698,6 @@ window.__ModuleLoader__.load({
             }, (data.cooling || []).length > 0 ? ('一键解冻冷却（' + data.cooling.length + '）') : '当前无冷却')),
         ),
 
-        // 冷却池：当前处于冷却中的模型、剩余恢复时间与原因
         el('div', { className: 'dshvr-section' },
           el('h3', { className: 'dshvr-title' }, '冷却池' + ((data.cooling || []).length ? '（' + data.cooling.length + '）' : '')),
           el('div', { className: 'dshvr-muted' }, '因额度/鉴权/限流失败而暂时禁用的模型；到期自动恢复，也可手动一键解冻。'),
@@ -728,7 +705,6 @@ window.__ModuleLoader__.load({
             coolPoolRows.length ? coolPoolRows : el('div', { className: 'dshvr-muted', style: { padding: '6px 2px' } }, '冷却池为空')),
         ),
 
-        // ② 降级顺序：策略 + 勾选即加入，可排序
         el('div', { className: 'dshvr-section' },
           el('h3', { className: 'dshvr-title' }, '降级规则'),
           el('div', { className: 'dshvr-muted' }, '选择降级策略，点击立即生效：'),
@@ -767,13 +743,11 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // ───────── 用量统计页面 ─────────
     function fmtNum(n) {
       const v = Math.round(Number(n) || 0);
       return v.toLocaleString('en-US');
     }
 
-    // 时间范围选项：默认最近 30 天
     const RANGE_OPTIONS = [
       { id: 7, label: '近 7 天' },
       { id: 30, label: '近 30 天' },
@@ -781,7 +755,6 @@ window.__ModuleLoader__.load({
       { id: 'all', label: '全部' },
     ];
 
-    // 可排序的列
     const SORT_COLS = [
       { id: 'ok', label: '成功' },
       { id: 'fail', label: '失败' },
@@ -793,9 +766,9 @@ window.__ModuleLoader__.load({
       const ctx = props.ctx;
       const [state, setState] = useState({ loading: true, data: null, error: null });
       const [busy, setBusy] = useState('');
-      const [days, setDays] = useState(30);          // 时间筛选，默认最新 30 天
-      const [sortKey, setSortKey] = useState('');     // 排序列：'' 表示默认（最近调用）
-      const [sortDesc, setSortDesc] = useState(true); // 降序
+      const [days, setDays] = useState(30);
+      const [sortKey, setSortKey] = useState('');
+      const [sortDesc, setSortDesc] = useState(true);
 
       const load = useCallback(function(rangeDays) {
         let active = true;
@@ -837,10 +810,8 @@ window.__ModuleLoader__.load({
 
       const d = state.data;
       const cols = SORT_COLS;
-      // 表格列数：模型 + 排序列
       const gridCols = 'minmax(0,1fr) 56px 56px 84px 84px';
 
-      // 排序
       const sortedRows = d.rows.slice();
       if (sortKey) {
         sortedRows.sort(function(a, b) {
@@ -869,7 +840,6 @@ window.__ModuleLoader__.load({
         }, col.label + (active ? (sortDesc ? ' ↓' : ' ↑') : ''));
       }
 
-      // 成功率
       const totalOk = d.totals.ok ?? 0;
       const totalFail = d.totals.fail ?? 0;
       const totalCalls = totalOk + totalFail;
@@ -885,7 +855,6 @@ window.__ModuleLoader__.load({
       return el('div', { className: 'dshvr-root' },
         el('div', { className: 'dshvr-section' },
           el('h3', { className: 'dshvr-title' }, '用量统计'),
-          // 时间筛选（默认近 30 天）
           el('div', { className: 'dshvr-range' },
             el('div', { className: 'dshvr-tabs', style: { margin: 0 } },
               RANGE_OPTIONS.map(function(opt) {
@@ -898,7 +867,6 @@ window.__ModuleLoader__.load({
               })),
             el('button', { className: 'dshvr-btn dshvr-mini', disabled: busy === 'getUsage', onClick: function() { load(days); } }, '刷新')),
 
-          // 概览卡片（3 列 × 2 行，信息密度更高）
           el('div', { className: 'dshvr-stats' },
             statCard('成功', String(totalOk), totalCalls > 0 ? ('共 ' + totalCalls + ' 次调用') : null, 'ok'),
             statCard('失败', String(totalFail),
@@ -926,7 +894,6 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // 合并入口：一个「虚拟路由」设置分区，内部两个 tab（路由配置 / 用量统计）
     const PANEL_TABS = [
       { id: 'config', label: '路由配置' },
       { id: 'usage', label: '用量统计' },
@@ -953,7 +920,6 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       injectCss();
 
-      // 注册 locale（可选：用 ctx.get 判空）
       try {
         const locale = getService(ctx, 'locale');
         if (locale && typeof locale.register === 'function') {
@@ -966,7 +932,7 @@ window.__ModuleLoader__.load({
         console.warn('[dsh-virtual-router] locale 注册失败:', error);
       }
 
-      // 注册到设置页面 settings.section（单一入口，tab 内部分区）
+      // 注册到设置页面 settings.section
       try {
         ctx.slots.inject('settings.section', function* () {
           yield ctx.slots.register({

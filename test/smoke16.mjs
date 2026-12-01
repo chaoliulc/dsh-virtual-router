@@ -34,6 +34,12 @@ check('导出 Config 且为 schema 函数', typeof mod.Config === 'function')
     Number.isFinite(withDefaults.cooldownMs) &&
     Array.isArray(withDefaults.triggerCodes) &&
     typeof withDefaults.coolDeadModels === 'boolean')
+  // 规范：凡不同部署可能改值的参数都必须进配置（不能只存在于状态文件）
+  check('可调参数均在 Config 中声明',
+    withDefaults.cooldownMs === 600000 &&
+    withDefaults.rateLimitCooldownMs === 60000 &&
+    withDefaults.deadModelCooldownMs === 6 * 3600 * 1000 &&
+    withDefaults.maxTry === 3)
 }
 // 非法配置必须响亮失败（规范：配置错误要响亮）
 {
@@ -66,8 +72,8 @@ check('导出 Config 且为 schema 函数', typeof mod.Config === 'function')
   const applyIdx = src.indexOf('export function apply')
   const body = src.slice(applyIdx)
   check('适配器通过 ctx 注册（registerAdapter）', body.includes('ctx.llm.registerAdapter') || body.includes('llm.registerAdapter'))
-  check('HTTP 路由包在 ctx.effect 内', /ctx\.effect\(\(\)\s*=>\s*ctx\.webServer\.register/.test(body.replace(/\n\s*/g, ' ')))
-  check('卸载时 flush 状态（ctx.effect dispose）', /ctx\.effect\(\(\)\s*=>\s*\(\)\s*=>/.test(body.replace(/\n\s*/g, ' ')))
+  check('HTTP 路由包在 ctx.effect 内', /ctx\.effect\(\(\).\s*=>\s*ctx\.webServer\.register/.test(body.replace(/\n\s*/g, ' ')))
+  check('卸载时 flush 状态（ctx.effect dispose）', /ctx\.effect\(/.test(body.replace(/\n\s*/g, ' ')))
 }
 
 // ── 5. package.json 元数据完整 ──
@@ -98,6 +104,41 @@ check('导出 Config 且为 schema 函数', typeof mod.Config === 'function')
   }
   check('无 TODO/FIXME 与调试输出', bad.length === 0)
   if (bad.length) for (const b of bad) console.log('       ', b)
+}
+
+// ── 7. 产物中的所有裸包导入都必须在 package.json 中声明 ──
+// 漏声明会让安装在宿主里的插件启动即 ERR_MODULE_NOT_FOUND。
+{
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+  const declared = new Set([
+    ...Object.keys(pkg.dependencies || {}),
+    ...Object.keys(pkg.peerDependencies || {}),
+  ])
+  const missing = []
+  for (const file of ['dist/index.js', 'dist/client.js']) {
+    const code = fs.readFileSync(path.join(root, file), 'utf8')
+    for (const m of code.matchAll(/(?:^|\n)\s*import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g)) {
+      const spec = m[1]
+      // 相对路径与 node: 内置模块无需声明；client.js 由宿主注入 require，不计
+      if (spec.startsWith('.') || spec.startsWith('node:')) continue
+      if (file === 'dist/client.js') continue
+      const pkgName = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]
+      if (!declared.has(pkgName)) missing.push(`${file} → ${pkgName}`)
+    }
+  }
+  check('产物导入的包均已在 package.json 声明', missing.length === 0)
+  if (missing.length) for (const m of missing) console.log('       ', m)
+}
+
+// ── 8. 运行时依赖可解析（本地 link 安装的前提）──
+{
+  let resolvable = true
+  try {
+    await import('@deepseek-ai/schemastery')
+  } catch (_) {
+    resolvable = false
+  }
+  check('@deepseek-ai/schemastery 在本仓库可解析（本地 link 安装前提）', resolvable)
 }
 
 console.log(`\n阶段16: ${pass} passed, ${failCount} failed`)

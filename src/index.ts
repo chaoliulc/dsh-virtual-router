@@ -6,9 +6,9 @@ import Schema from '@deepseek-ai/schemastery'
 import { RPC_CHANNEL } from './shared.js'
 
 export const name = 'dsh-virtual-router'
-// llm：注册降级适配器；webServer：注册设置面板的 HTTP 路由。
-// 注意：不要用 connection 服务——它由 dsh-web-app 子树提供，根作用域插件注入不到，
-// 会导致插件永久 PENDING（不 apply、也不报错）。webServer 是根作用域可见的。
+// llm：注册降级适配器；webServer：注册设置面板的 HTTP 路由（RPC_CHANNEL/*）。
+// 注意：不要注入 connection —— 它由 dsh-web-app 子树提供，根作用域插件注入不到，
+// 会让插件永久 PENDING 或回调永不触发。webServer 是根作用域可见的。
 export const inject = ['llm', 'webServer']
 
 /** 对外暴露的虚拟模型 full id（README 约定） */
@@ -38,7 +38,14 @@ const CAPS_RETRY_MS = 60 * 1000
 export interface Config {
   enabled: boolean
   modelChain: string[]
+  /** 额度/鉴权类失败的长冷却时长（毫秒） */
   cooldownMs: number
+  /** 限流类失败的短冷却时长（毫秒） */
+  rateLimitCooldownMs: number
+  /** 「模型不存在/已下架」的冷却时长（毫秒） */
+  deadModelCooldownMs: number
+  /** 一次请求最多尝试几个候选模型 */
+  maxTry: number
   triggerCodes: string[]
   /** 模型不存在/已下架（如 HTTP_404 model not found）时，是否自动加入冷却池 */
   coolDeadModels: boolean
@@ -48,6 +55,9 @@ export const Config: Schema<Config> = Schema.object({
   enabled: Schema.boolean().default(true),
   modelChain: Schema.array(String).default([]),
   cooldownMs: Schema.number().min(1000).max(7 * 86400000).default(600000),
+  rateLimitCooldownMs: Schema.number().min(1000).max(86400000).default(60000),
+  deadModelCooldownMs: Schema.number().min(60000).max(7 * 86400000).default(6 * 3600 * 1000),
+  maxTry: Schema.number().min(1).max(50).default(3),
   triggerCodes: Schema.array(String).default(['402', '429']),
   coolDeadModels: Schema.boolean().default(false),
 })
@@ -62,7 +72,6 @@ function statePath() {
   return path.join(stateDir(), 'state.json')
 }
 
-/** 本地日期键 YYYY-MM-DD（用于用量按天分桶） */
 function dayKey(ts) {
   const d = new Date(typeof ts === 'number' ? ts : Date.now())
   const y = d.getFullYear()
@@ -71,14 +80,12 @@ function dayKey(ts) {
   return `${y}-${m}-${dd}`
 }
 
-/** 把 "provider/model" 拆成两段；无斜杠时返回空 provider */
 function splitModelId(fullId) {
   const i = typeof fullId === 'string' ? fullId.indexOf('/') : -1
   if (i <= 0 || i === fullId.length - 1) return { provider: '', model: '' }
   return { provider: fullId.slice(0, i), model: fullId.slice(i + 1) }
 }
 
-// ───────── 失败分类（决定是否换通道、是否冷却、是否计入失败次数）─────────
 /** 请求本身有问题，换模型也没用：直接抛给上层 */
 const NO_FAILOVER_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'IMAGE_OFFLOAD_REQUIRED'])
 /** 额度/鉴权类硬伤：长时间冷却 */
@@ -229,7 +236,6 @@ function stripUndefined(value) {
   return out
 }
 
-/** 截断过长的消息用于汇总展示 */
 function truncate(text, max) {
   const s = typeof text === 'string' ? text : String(text ?? '')
   return s.length > max ? s.slice(0, max) + '…' : s
@@ -352,6 +358,9 @@ export function apply(ctx, config) {
   // 先用配置播种，再由持久化文件覆盖（UI 编辑优先）
   if (Array.isArray(cfg.modelChain) && cfg.modelChain.length > 0) state.seqChain = [...cfg.modelChain]
   if (Number.isFinite(cfg.cooldownMs)) state.cooldownMs = cfg.cooldownMs
+  if (Number.isFinite(cfg.rateLimitCooldownMs)) state.rateLimitCooldownMs = cfg.rateLimitCooldownMs
+  if (Number.isFinite(cfg.deadModelCooldownMs)) state.deadModelCooldownMs = cfg.deadModelCooldownMs
+  if (Number.isFinite(cfg.maxTry)) state.maxTry = cfg.maxTry
 
   // 必须在 loadState 之前定义（TDZ）
   const USAGE_FIELDS = ['attempts', 'ok', 'fail', 'inputTokens', 'outputTokens']
@@ -407,7 +416,6 @@ export function apply(ctx, config) {
         }
       }
     } catch (e) {
-      // 首次运行或文件损坏：保持默认；但要记录原因，避免静默丢数据
       logger.warn(`[virtual-router] 读取状态失败（将使用默认值）：${e?.message ?? e}`)
     }
   }
@@ -424,7 +432,6 @@ export function apply(ctx, config) {
       for (const day of Object.keys(u.daily)) {
         if (day < cutoff) delete u.daily[day]
       }
-      // 该模型已超过保留期且无任何分桶数据 → 整条删除
       if (Object.keys(u.daily).length === 0 && (!u.lastAt || u.lastAt < cutoffTs)) {
         state.usage.delete(id)
       }
@@ -445,7 +452,6 @@ export function apply(ctx, config) {
     }
   }
 
-  // 构建状态持久化载荷（供 saveState / saveStateNow 复用）
   function buildStatePayload() {
     return {
       seqChain: state.seqChain,
@@ -478,7 +484,6 @@ export function apply(ctx, config) {
       fs.writeFileSync(tmp, JSON.stringify(buildStatePayload(), null, 2), 'utf8')
       fs.renameSync(tmp, target)
     } catch (e) {
-      // 清理残留临时文件，避免下次启动误读
       try { fs.rmSync(tmp, { force: true }) } catch (_) { /* ignore */ }
       logger.warn(`[virtual-router] 保存状态失败：${e?.message ?? e}`)
     }
@@ -554,7 +559,6 @@ export function apply(ctx, config) {
         const info = await llm.resolveModelInfo(provider, model)
         const w = info?.context?.contextWindow
         if (Number.isFinite(w) && w > 0) state.contextWindow.set(full, w)
-        // 记录上游自己声明的档位 id 集合；用于把虚拟模型的档位翻译成上游词汇
         const efforts = info?.reasoning?.efforts
         if (Array.isArray(efforts)) {
           const ids = efforts.map((e) => (typeof e === 'string' ? e : e?.id)).filter((s) => typeof s === 'string')
@@ -640,7 +644,6 @@ export function apply(ctx, config) {
 
     state.failures.set(fullId, (state.failures.get(fullId) || 0) + 1)
     let coolUntil = Date.now() + (kind === 'throttle' ? state.rateLimitCooldownMs : state.cooldownMs)
-    // 若错误消息里带「预计恢复时间」，直接冷却到该时刻，避免恢复前白撞
     const recoveryAt = parseRecoveryAt(msg)
     if (recoveryAt && recoveryAt > Date.now()) {
       coolUntil = recoveryAt
@@ -679,15 +682,15 @@ export function apply(ctx, config) {
       if (until && until > now) continue
       else ready.push(id)
     }
-    // 全部模型都在冷却中：不再去撞冷却中的模型，直接返回空（由调用方报错）
     if (ready.length === 0) return []
 
+    let ordered
     switch (state.strategy) {
       case 'availability': {
-        // 优先失败次数少的；同分保持链路/扫描顺序
         const idx = (id) => list.indexOf(id)
         const fails = (id) => state.failures.get(id) || 0
-        return ready.slice().sort((a, b) => (fails(a) - fails(b)) || (idx(a) - idx(b)))
+        ordered = ready.slice().sort((a, b) => (fails(a) - fails(b)) || (idx(a) - idx(b)))
+        break
       }
       case 'random': {
         const shuffled = ready.slice()
@@ -697,18 +700,27 @@ export function apply(ctx, config) {
           shuffled[i] = shuffled[j]
           shuffled[j] = t
         }
-        return shuffled
+        ordered = shuffled
+        break
       }
       case 'round-robin': {
         // 游标只在这里读取；推进由成功分支统一负责，避免两处维护导致轮转不均
         const n = ready.length
         const start = ((state.rrCursor % n) + n) % n
-        return ready.slice(start).concat(ready.slice(0, start))
+        ordered = ready.slice(start).concat(ready.slice(0, start))
+        break
       }
       case 'seq':
       default:
-        return ready
+        ordered = ready
     }
+
+    // 粘性：当前模型仍可用时保持不切换，直到它不可用才按策略轮换
+    const cur = state.current && state.current.model
+    if (cur && ordered.includes(cur)) {
+      return [cur].concat(ordered.filter((id) => id !== cur))
+    }
+    return ordered
   }
 
   /** 虚拟模型元信息；宿主 normalizeModelInfo 校验 provider/id 一致、name 非空。 */
@@ -746,22 +758,19 @@ export function apply(ctx, config) {
       }
     },
     providerRetryPolicy() {
-      // 本适配器已实现完整降级链；若叠加宿主 llm-retry 默认策略（maxRetries=5），
-      // 一次请求会放大成「候选数 × 6 次上游调用」，且内层重试的正是外层已在处理的错误。
-      // retryableCodes 不能为空（schema 要求），保留占位码即可。
+      // 本适配器已实现降级链；叠加宿主默认重试（maxRetries=5）会把一次请求放大成「候选数 × 6 次」
       return { mode: 'normal', maxRetries: 0, retryableCodes: ['RATE_LIMIT'] }
     },
-    // 宿主期望同步返回元信息：这里不 await 探测，只尽力而为，真正的补齐在 prepareCall
+    // 宿主要求同步返回元信息；能力探测交给 prepareCall / stream 异步补齐
     async resolveModel(provider, model) {
-      // 不能用 buildOrder()：它按冷却池过滤，全冷却时返回空数组会让元信息降级成 32K
+      // candidateModels 而非 buildOrder：后者过滤冷却池，全冷却时返回空会让元信息降级成 32K
       const candidates = candidateModels()
       if (candidates.some((id) => !state.reasoningEfforts.has(id))) {
         void ensureCaps(candidates)
       }
       return virtualModelInfo(provider, model)
     },
-    // 宿主会 await 本方法，是补齐上游能力缓存（档位/容量）的时机；
-    // 否则启动扫描未完成时，用户选的 reasoningEffort 会被静默丢弃。
+    // 宿主会 await 本方法：在此补齐能力缓存，避免冷启动时 reasoningEffort 被静默丢弃
     async prepareCall(provider, model, signal) {
       await ensureCaps(candidateModels(), signal)
       return {
@@ -769,7 +778,6 @@ export function apply(ctx, config) {
         stream: (options) => fallbackAdapter.stream(options),
       }
     },
-    // 可选能力：图片计价。返回 undefined 表示未声明。
     imageRequestPricing() {
       return undefined
     },
@@ -800,7 +808,6 @@ export function apply(ctx, config) {
       // 每次尝试的结果（供全部失败时汇总）
       const attemptLog = []
       for (const fullId of order) {
-        // maxTry：最多尝试的模型数量；到达上限后停止降级
         if (tried >= state.maxTry) {
           logger.warn(`[virtual-router] 已达最大重试 ${state.maxTry} 次，停止降级`)
           break
@@ -811,12 +818,12 @@ export function apply(ctx, config) {
         bumpUsage(u, { attempts: 1 })
         let contentProduced = false
         let outcome = 'ok'
-        // usage 是本次调用的累计快照（非增量），用差值累加避免重复计数
+        // usage 是累计快照（非增量），按差值累加避免重复计数
         let prevIn = 0
         let prevOut = 0
         try {
           logger.info(`[virtual-router] 尝试 ${fullId}（策略 ${state.strategy}）`)
-          // reasoningEffort 是虚拟模型的档位词汇，必须翻译成目标模型词汇再下发
+          // 虚拟档位必须翻译成目标模型词汇再下发
           const mappedEffort = mapReasoningEffort(opts.reasoningEffort, state.reasoningEfforts.get(fullId))
           const forwarded = { ...opts, provider, model }
           if (mappedEffort === undefined) delete forwarded.reasoningEffort
@@ -825,7 +832,6 @@ export function apply(ctx, config) {
           for await (const chunk of inner) {
             if (!chunk || typeof chunk !== 'object') { yield chunk; continue }
 
-            // 拦截 usage 分片，按累计差值累计 token 消耗
             if (chunk.type === 'usage' && chunk.usage) {
               const curIn = Number.isFinite(chunk.usage.inputTokens) ? chunk.usage.inputTokens : prevIn
               const curOut = Number.isFinite(chunk.usage.outputTokens) ? chunk.usage.outputTokens : prevOut
@@ -845,25 +851,23 @@ export function apply(ctx, config) {
             if (chunk.type === 'finish') {
               const reason = chunk.reason || {}
               if (reason.kind === 'error') {
-                // 协议：结构化事实在 reason.failure 上（reason.error 仅作早期写法兜底）
+                // 结构化事实在 reason.failure 上（reason.error 仅作早期写法兜底）
                 const f = reason.failure || reason.error || {}
                 const code = String(f.code || 'ERROR')
                 const rawMsg = typeof f.message === 'string' ? f.message.trim() : ''
 
                 if (!contentProduced) {
-                  // 还没产出内容 → 转成异常，交给失败分类，可以切换下一个模型
+                  // 未产出内容 → 转成异常交由失败分类，可切换下一个模型
                   const desc = describeFailure(fullId, code, rawMsg, f.status)
                   throw withFailure(new Error(desc), code, desc, f.status, rawMsg)
                 }
-                // 已经产出内容：无法中途换模型，原样转发错误结束
-                // 但仍要记录失败并冷却该模型，避免下一个请求继续撞同一个坏模型
+                // 已产出内容：无法中途换模型，原样转发错误，但记录失败并冷却该模型
                 outcome = 'fail'
                 bumpUsage(u, { fail: 1 })
                 u.lastAt = Date.now()
                 markFailureCooling(fullId, code, rawMsg)
                 attemptLog.push({ id: fullId, code: code || 'ERROR', msg: rawMsg })
-                // 补上模型标识，否则用户只看到「provider error」无法定位；
-                // stripUndefined 避免 undefined 键触发宿主无损 JSON 校验失败
+                // 补模型标识便于定位；stripUndefined 防止 undefined 键触发宿主无损 JSON 校验
                 yield stripUndefined({
                   ...chunk,
                   reason: {
@@ -874,20 +878,19 @@ export function apply(ctx, config) {
                 break
               }
               if (reason.kind === 'aborted') {
-                // 调用方取消：既不算成功也不算失败
+                // 调用方取消：不计成功也不计失败
                 outcome = 'neutral'
                 yield chunk
                 break
               }
-              // replayState 是上游适配器私有元数据，跨 provider 透传只会让宿主判定失配
+              // replayState 是上游适配器私有元数据，跨 provider 透传会判定失配
               const forwardedFinish = { ...chunk }
               delete forwardedFinish.replayState
               yield stripUndefined(forwardedFinish)
               continue
             }
 
-            // block-start 只是分片边界（上游常先发它再立刻报错），不算已产出内容；
-            // reasoning-delta 算已产出：思考内容已流给用户，中途换模型会丢弃
+            // block-start 只是分片边界不算已产出（上游常先发它再报错）；真实文本/思考/工具调用才算
             if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
               if (typeof chunk.text === 'string' && chunk.text.trim() !== '') contentProduced = true
             } else if (chunk.type === 'tool-call-delta') {
@@ -934,11 +937,10 @@ export function apply(ctx, config) {
           logger.warn(`[virtual-router] ${fullId} 失败 code=${code} msg=${msg}`)
           attemptLog.push({ id: fullId, code: code || 'ERROR', msg })
 
-          // 统一记录失败用量（无论是否已产出内容）
           bumpUsage(u, { fail: 1 })
           u.lastAt = Date.now()
 
-          // 已向消费方产出内容后不能中途换模型：仍要记录/冷却，然后直接抛出
+          // 已产出内容后不能中途换模型：记录/冷却后直接抛出
           if (contentProduced) {
             markFailureCooling(fullId, code, msg)
             saveState()
@@ -952,8 +954,7 @@ export function apply(ctx, config) {
             // 请求本身的问题（上下文超限等）：换模型无意义，直接抛
             throw e
           }
-          // 模型不存在/已下架：换下一个模型有效，但当用户开启 coolDeadModels 时
-          // 把它加入冷却池，避免每次都白占一次尝试名额（Cline 下架模型后尤其明显）。
+          // 模型不存在/已下架：换下一个有效；开启 coolDeadModels 时冷却它，避免白占尝试名额
           if (coolDeadModels() && isDeadModelError(code, msg)) {
             const coolUntil = Date.now() + state.deadModelCooldownMs
             state.cooling.set(fullId, coolUntil)
@@ -966,14 +967,12 @@ export function apply(ctx, config) {
             continue
           }
           if (kind === 'transient') {
-            // 抖动（网络/超时/5xx/空响应）：仅换下一个，不冷却、不计失败
-            // 但连续抖动达到阈值说明该模型实际不可用，自动升级为限流冷却，避免反复白撞
+            // 抖动仅换下一个；连续 3 次视为熔断，升级为限流冷却
             const nowT = Date.now()
-            const windowMs = 5 * 60 * 1000 // 5 分钟内
+            const windowMs = 5 * 60 * 1000
             let recent = (state.transientFails.get(fullId) || []).filter((t) => nowT - t < windowMs)
             recent.push(nowT)
-            // 保留最近 3 次即可判断阈值
-            if (recent.length > 3) recent = recent.slice(-3)
+            if (recent.length > 3) recent = recent.slice(-3) // 只保留最近 3 次
             state.transientFails.set(fullId, recent)
             if (recent.length >= 3) {
               state.transientFails.delete(fullId)
@@ -1009,7 +1008,6 @@ export function apply(ctx, config) {
     },
   }
 
-  // 注册 LLM 适配器（同步；providers 为数组）
   llm.registerAdapter([PROVIDER_ID], fallbackAdapter)
   logger.info(`[virtual-router] 适配器已注册，虚拟模型 ${VIRTUAL_MODEL_ID}`)
 
@@ -1025,14 +1023,12 @@ export function apply(ctx, config) {
     })
     .catch((e) => logger.warn(`[virtual-router] 扫描失败：${e?.message ?? e}`))
 
-  // ============ Connection RPC：供前端配置页面调用（Desktop + Web 共用）===========
   const ok = (value) => ({ ok: true, value })
   const fail = (code, message) => ({ ok: false, error: { code, message } })
 
   /** 用量快照；days 为统计天数或 'all'（默认 30 天）。 */
   function usageSnapshot(opts) {
     const days = (opts && opts.days !== undefined) ? opts.days : 30
-    // 范围起点按自然日 0 点对齐
     let sinceDay = null
     if (days !== 'all') {
       const n = Number.isFinite(Number(days)) && Number(days) > 0 ? Math.floor(Number(days)) : 30
@@ -1059,7 +1055,6 @@ export function apply(ctx, config) {
             for (const k of USAGE_FIELDS) agg[k] += b[k] || 0
           }
         }
-        // 范围内完全没有记录的模型不展示
         if (agg.attempts === 0 && agg.ok === 0 && agg.fail === 0 &&
             agg.inputTokens === 0 && agg.outputTokens === 0) {
           continue
@@ -1111,7 +1106,6 @@ export function apply(ctx, config) {
         })
       }
     }
-    // 冷却池按过期时间升序（快恢复的在前）
     cooling.sort((a, b) => a.coolUntil - b.coolUntil)
     return {
       runtimeConfig: {
@@ -1138,7 +1132,6 @@ export function apply(ctx, config) {
       case 'rescan': {
         state.pool = await scanLocalModels()
         const ids = [...state.pool, ...state.seqChain, ...state.extraModels]
-        // 用户显式点「重新扫描」时应重试此前失败的探测
         for (const id of ids) capsFailedAt.delete(id)
         await refreshUpstreamCaps(ids)
         saveStateNow()
@@ -1155,7 +1148,6 @@ export function apply(ctx, config) {
         return ok(getSnapshot())
       }
       case 'setConfig': {
-        // 参数校验：冷却毫秒必须为正数且有上限，maxTry 至少为 1
         const clampMs = (v, def, max) =>
           (Number.isFinite(v) && v > 0 && v <= max) ? Math.floor(v) : def
         if (payload && Object.prototype.hasOwnProperty.call(payload, 'cooldownMs')) {
@@ -1181,7 +1173,6 @@ export function apply(ctx, config) {
       }
       case 'addExtraModel': {
         const fullId = typeof payload?.fullId === 'string' ? payload.fullId.trim() : ''
-        // 必须形如 provider/model
         if (fullId && fullId.includes('/') && !state.extraModels.includes(fullId)) {
           state.extraModels.push(fullId)
           saveStateNow()
@@ -1223,15 +1214,13 @@ export function apply(ctx, config) {
     }
   }
 
-  // 注册 HTTP 路由：<RPC_CHANNEL>/<endpoint>（webServer 为根作用域可见服务）
-  // 安全：仅接受 JSON POST，body 上限 1MB；并做同源校验，阻止外部页面跨站调用
+  // 注册 HTTP 路由：<RPC_CHANNEL>/<endpoint>（webServer 为根作用域可见服务）。
+  // 安全：仅接受 JSON POST，body 上限 1MB；并做同源校验，阻止外部页面跨站调用。
+  // 不用 connection 通道：根作用域插件注入不到 dsh-web-app 子作用域提供的服务。
   const MAX_BODY_BYTES = 1024 * 1024
-  // 从路径前缀中提取 endpoint：去掉 RPC_CHANNEL 前缀与尾部斜杠
   const CHANNEL_PREFIX = new RegExp('^' + RPC_CHANNEL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/?')
 
-  /**
-   * 同源校验，防止任意网页跨站修改配置（CSRF）；无 Origin 的非浏览器客户端放行。
-   */
+  /** 同源校验，防止任意网页跨站修改配置（CSRF）；无 Origin 的非浏览器客户端放行。 */
   function isSameOriginRequest(req) {
     const site = String(req.headers?.['sec-fetch-site'] || '')
     if (site === 'cross-site') return false
@@ -1240,7 +1229,6 @@ export function apply(ctx, config) {
     try {
       const o = new URL(origin)
       const host = String(req.headers?.host || '')
-      // 同 host 视为同源；host 缺失时退化为只接受本机来源
       if (host !== '' && o.host === host) return true
       const localHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
       return localHosts.has(o.hostname)
@@ -1271,7 +1259,6 @@ export function apply(ctx, config) {
         }
         let body = ''
         let tooLarge = false
-        // 客户端中途断开时监听 error，避免 Unhandled 'error' event 导致进程崩溃
         req.on('error', (err) => {
           logger.warn(`[virtual-router] 请求流异常：${err?.message ?? err}`)
         })
@@ -1303,4 +1290,3 @@ export function apply(ctx, config) {
     logger.warn(`[virtual-router] HTTP 路由注册失败：${e?.message ?? e}`)
   }
 }
-

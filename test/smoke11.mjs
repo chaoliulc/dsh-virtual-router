@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHostCtx } from './helpers.mjs'
 
 const mod = await import('../dist/index.js')
 
@@ -32,9 +33,7 @@ function mount(seqChain, streamImpl, state) {
     JSON.stringify({ seqChain, ...state }))
   const tried = []
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_ids, a) { adapter = a },
       listProviders: () => ['mock'],
@@ -42,8 +41,8 @@ function mount(seqChain, streamImpl, state) {
       resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model }),
       stream(opts) { tried.push(`${opts.provider}/${opts.model}`); return streamImpl(opts) },
     },
-    webServer: { register: () => () => {} },
-  }, {})
+  })
+  mod.apply(host.ctx, {})
   return { adapter, tried }
 }
 

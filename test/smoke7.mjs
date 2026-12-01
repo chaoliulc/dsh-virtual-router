@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import http from 'node:http'
+import { createHostCtx } from './helpers.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dshvr-smoke7-'))
 process.env.DSH_HOME = home
@@ -14,10 +14,8 @@ const mod = await import('../dist/index.js')
 
 // 记录 effect 的 dispose 回调，用于模拟插件卸载
 const disposers = []
-const handlers = []
 let adapter = null
-mod.apply({
-  logger: { info() {}, warn() {}, error() {} },
+const host = createHostCtx({
   effect: (fn) => {
     const maybeDispose = fn()
     if (typeof maybeDispose === 'function') disposers.push(maybeDispose)
@@ -33,20 +31,9 @@ mod.apply({
       yield { type: 'finish', reason: { kind: 'done' } }
     },
   },
-  webServer: { register: (r) => handlers.push(r) },
-}, {})
-
-function rpc(endpoint, payload) {
-  return new Promise((resolve) => {
-    const h = handlers.find((x) => x.path === '/virtual-router')
-    const req = new http.IncomingMessage(null)
-    req.method = 'POST'; req.url = '/virtual-router/' + endpoint
-    req.headers = { 'content-type': 'application/json' }
-    const res = { writeHead() {}, end(body) { resolve(JSON.parse(body)) } }
-    req.push(JSON.stringify(payload ?? null)); req.push(null)
-    h.handler(req, res)
-  })
-}
+})
+mod.apply(host.ctx, {})
+const rpc = host.rpc
 
 let pass = 0, failCount = 0
 function check(name, cond) {
@@ -77,30 +64,16 @@ process.env.DSH_HOME = home2
 fs.mkdirSync(path.join(home2, 'dsh-virtual-router'), { recursive: true })
 fs.copyFileSync(stateFile, path.join(home2, 'dsh-virtual-router', 'state.json'))
 const mod2 = await import('../dist/index.js')
-const handlers2 = []
-mod2.apply({
-  logger: { info() {}, warn() {}, error() {} },
-  effect: (fn) => fn(),
+const host2 = createHostCtx({
   llm: {
     registerAdapter() {},
     listProviders: () => [],
     listModels: async () => [],
     stream: async function* () {},
   },
-  webServer: { register: (r) => handlers2.push(r) },
-}, {})
-function rpc2(endpoint, payload) {
-  return new Promise((resolve) => {
-    const h = handlers2.find((x) => x.path === '/virtual-router')
-    const req = new http.IncomingMessage(null)
-    req.method = 'POST'; req.url = '/virtual-router/' + endpoint
-    req.headers = { 'content-type': 'application/json' }
-    const res = { writeHead() {}, end(body) { resolve(JSON.parse(body)) } }
-    req.push(JSON.stringify(payload ?? null)); req.push(null)
-    h.handler(req, res)
-  })
-}
-const u2 = await rpc2('getUsage', { days: 'all' })
+})
+mod2.apply(host2.ctx, {})
+const u2 = await host2.rpc('getUsage', { days: 'all' })
 const row = (u2.value.rows || []).find((r) => r.model === 'mock/m1')
 check('重新加载后用量往返一致（in=42, out=21）',
   row && row.inputTokens === 42 && row.outputTokens === 21)

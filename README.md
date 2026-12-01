@@ -7,23 +7,25 @@ DeepSeek Harness 虚拟聚合路由插件。对外暴露一个虚拟模型 `virt
 
 ## 功能
 
-- 自动扫描宿主已注册的本地模型，也可手动追加 `provider/model`
-- 设置页【虚拟路由】面板：**路由配置**（模型池、降级策略、降级顺序、冷却参数、冷却池）与**用量统计**（按时间筛选、按模型汇总调用次数与 token）
-- 故障自动分类冷却：额度/鉴权 → 长冷却；限流 → 短冷却；网络抖动 → 换下一个；上下文超限 → 直接报错
-- 解析错误消息中的恢复时间，冷却到该时刻
-- 降级策略：顺序 / 可用性 / 轮询 / 随机
+- 自动扫描宿主已注册的本地模型，也可手动追加 `provider/model`；降级顺序可视化编辑
+- 设置页【虚拟路由】面板：**路由配置**（策略、顺序、冷却参数、冷却池）与**用量统计**（按时间筛选、按模型汇总调用次数与 token）
+- 故障自动分类冷却：额度/鉴权 → 长冷却；限流 → 短冷却；抖动 → 换下一个；上下文超限 → 直接报错；能解析消息里的恢复时间并冷却到该时刻
 - 界面跟随 DSH 主题（浅色 / 深色 / 跟随系统）
 
 ## 安装
 
 ```bash
-# 从 GitHub
+# 从 GitHub（pnpm 会自动安装插件自身依赖）
 dsh plugin --profile web add github:chaoliulc/dsh-virtual-router
 
 # 本地目录 / tarball
 dsh plugin --profile web add /path/to/dsh-virtual-router
 dsh plugin --profile web add ./dsh-virtual-router-0.1.0.tgz
 ```
+
+> 本地目录安装先在仓库目录执行 `pnpm install`：它是软链（`link:`），运行时从仓库自身的
+> `node_modules` 解析依赖（如 `@deepseek-ai/schemastery`），缺失会报 `ERR_MODULE_NOT_FOUND`。
+> GitHub / tarball 方式不存在此问题。
 
 装完重启 DSH，打开「设置 → 虚拟路由」配置降级顺序即可。
 
@@ -65,6 +67,8 @@ dsh plugin --profile web add ./dsh-virtual-router-0.1.0.tgz
 > 若某些模型已被上游下架（反复 `HTTP_404 model not found`），勾选「自动加入冷却池」
 > 可避免它们每次白占一个尝试名额。
 
+以上参数也可在 `cordis.patch.yml` 的 `config` 里预设（部署级默认值），面板保存的值优先。
+
 ## 配置优先级
 
 1. 状态文件 `~/.dsh/dsh-virtual-router/state.json`（面板保存的参数）
@@ -76,7 +80,7 @@ dsh plugin --profile web add ./dsh-virtual-router-0.1.0.tgz
 ```bash
 pnpm install
 pnpm build   # tsc 编译到 dist/
-pnpm test    # 201 项 smoke test
+pnpm test    # 203 项 smoke test
 ```
 
 插件按 DSH 官方规范以函数形态导出 `name` / `inject` / `Config`（Schemastery schema）/ `apply`；

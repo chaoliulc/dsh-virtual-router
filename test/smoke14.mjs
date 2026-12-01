@@ -6,7 +6,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import http from 'node:http'
+import { createHostCtx } from './helpers.mjs'
 
 const mod = await import('../dist/index.js')
 
@@ -46,12 +46,9 @@ async function scenario({ state = {}, config = {}, models = ['relay/dead1', 'rel
   fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'),
     JSON.stringify({ seqChain: models, ...state }))
 
-  const handlers = []
   const tried = []
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_i, a) { adapter = a },
       listProviders: () => ['relay'],
@@ -70,25 +67,16 @@ async function scenario({ state = {}, config = {}, models = ['relay/dead1', 'rel
         })()
       },
     },
-    webServer: { register: (r) => handlers.push(r) },
-  }, config)
-  await new Promise((r) => setTimeout(r, 80))
-
-  const rpc = (ep, p) => new Promise((res) => {
-    const h = handlers.find((x) => x.path === '/virtual-router')
-    const req = new http.IncomingMessage(null)
-    req.method = 'POST'; req.url = '/virtual-router/' + ep
-    req.headers = { 'content-type': 'application/json' }
-    const rs = { writeHead() {}, end(b) { res(JSON.parse(b)) } }
-    req.push(JSON.stringify(p ?? null)); req.push(null); h.handler(req, rs)
   })
+  mod.apply(host.ctx, config)
+  await new Promise((r) => setTimeout(r, 80))
 
   // 允许失败：maxTry 较小或全部模型失败时会抛错，这属于预期行为
   try {
     for await (const _ of adapter.stream({ provider: 'virtual-router', model: 'auto' })) { /* drain */ }
   } catch (_) { /* expected */ }
-  const st = await rpc('getState', null)
-  return { tried, cooling: (st.value.cooling || []).map((c) => c.modelId), runtimeConfig: st.value.runtimeConfig, rpc }
+  const st = await host.rpc('getState', null)
+  return { tried, cooling: (st.value.cooling || []).map((c) => c.modelId), runtimeConfig: st.value.runtimeConfig, rpc: host.rpc }
 }
 
 // ── 2. 默认不冷却死模型 ──

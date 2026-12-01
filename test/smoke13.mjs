@@ -6,6 +6,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHostCtx } from './helpers.mjs'
 
 const mod = await import('../dist/index.js')
 
@@ -26,9 +27,7 @@ async function mount(seqChain, failures) {
 
   let adapter = null
   const tried = []
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_i, a) { adapter = a },
       listProviders: () => ['relay'],
@@ -42,8 +41,8 @@ async function mount(seqChain, failures) {
         })()
       },
     },
-    webServer: { register: () => () => {} },
-  }, {})
+  })
+  mod.apply(host.ctx, {})
   return { adapter, tried }
 }
 

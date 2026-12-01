@@ -8,7 +8,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import http from 'node:http'
+import { createHostCtx } from './helpers.mjs'
 
 const mod = await import('../dist/index.js')
 
@@ -26,44 +26,23 @@ function makeHome(tag) {
   return home
 }
 
-function rpcOf(handlers) {
-  return (endpoint, payload) => new Promise((resolve) => {
-    const h = handlers.find((x) => x.path === '/virtual-router')
-    const req = new http.IncomingMessage(null)
-    req.method = 'POST'
-    req.url = '/virtual-router/' + endpoint
-    req.headers = { 'content-type': 'application/json' }
-    const res = {
-      statusCode: 200,
-      writeHead(code) { this.statusCode = code },
-      end(body) { resolve({ status: this.statusCode, data: body ? JSON.parse(body) : null }) },
-    }
-    req.push(JSON.stringify(payload ?? null))
-    req.push(null)
-    h.handler(req, res)
-  }).then((r) => r.data)
-}
-
 /** 一套 mock ctx：stream 行为由 streamImpl 决定 */
 function mount(seqChain, streamImpl, extraState) {
   const home = makeHome('x')
   fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'),
     JSON.stringify({ seqChain, ...extraState }))
-  const handlers = []
   let adapter = null
   const tried = []
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_ids, a) { adapter = a },
       listProviders: () => ['mock'],
       listModels: async () => seqChain.map((id) => ({ id: id.split('/')[1] })),
       stream(opts) { tried.push(opts.model); return streamImpl(opts) },
     },
-    webServer: { register: (r) => handlers.push(r) },
-  }, {})
-  return { adapter, rpc: rpcOf(handlers), tried }
+  })
+  mod.apply(host.ctx, {})
+  return { adapter, rpc: host.rpc, tried }
 }
 
 const drain = async (stream) => { for await (const _ of stream) { /* drain */ } }
@@ -141,14 +120,35 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
     thrown !== null && !!thrown.failure && thrown.failure.code === 'CONTEXT_WINDOW_EXCEEDED')
 }
 
-// ── 6. round-robin 游标按原始候选表推进 ──
+// ── 6. 粘性：当前模型可用时保持不切换；不可用时才按规则轮换 ──
 {
+  // 全部成功：应始终粘在第一个成功模型
   const { adapter, tried } = mount(['mock/a', 'mock/b', 'mock/c'], () => (async function* () {
     yield { type: 'text-delta', index: 0, text: 'ok' }
     yield { type: 'finish', reason: { kind: 'stop' } }
   })(), { strategy: 'round-robin' })
-  for (let i = 0; i < 6; i++) await drain(adapter.stream({ provider: 'virtual-router', model: 'auto' }))
-  check('round-robin 6 次轮转均匀 a,b,c,a,b,c', tried.join(',') === 'a,b,c,a,b,c')
+  for (let i = 0; i < 4; i++) await drain(adapter.stream({ provider: 'virtual-router', model: 'auto' }))
+  check('当前模型可用时保持不切换（粘性）', tried.join(',') === 'a,a,a,a')
+}
+
+// ── 6b. 当前模型不可用后，按规则切到下一个并再次粘住 ──
+{
+  let happy = true
+  const { adapter, tried } = mount(['mock/a', 'mock/b', 'mock/c'], () => {
+    const last = tried.length ? tried[tried.length - 1] : ''
+    if (happy && last === 'a' && tried.filter((m) => m === 'a').length >= 3) {
+      happy = false
+      const e = new Error('quota')
+      e.code = 'QUOTA'
+      throw e
+    }
+    return (async function* () {
+      yield { type: 'text-delta', index: 0, text: 'ok' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+  }, { strategy: 'round-robin' })
+  for (let i = 0; i < 6; i++) { try { await drain(adapter.stream({ provider: 'virtual-router', model: 'auto' })) } catch (_) {} }
+  check('a 不可用后切到 b，随后粘在 b', tried.slice(-3).join(',') === 'b,b,b')
 }
 
 // ── 7. usage 分片是累计快照，不重复累加 ──
@@ -195,11 +195,8 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
   const home = makeHome('effort')
   fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'),
     JSON.stringify({ seqChain: ['mock/a'] }))
-  const handlers = []
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_ids, a) { adapter = a },
       listProviders: () => ['mock'],
@@ -217,10 +214,9 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
         })()
       },
     },
-    webServer: { register: (r) => handlers.push(r) },
-  }, {})
-  const rpc = rpcOf(handlers)
-  await rpc('rescan', null)   // 填充能力缓存
+  })
+  mod.apply(host.ctx, {})
+  await host.rpc('rescan', null)   // 填充能力缓存
 
   const info = await adapter.resolveModel('virtual-router', 'auto')
   const virtualIds = info.reasoning.efforts.map((e) => e.id)
@@ -253,9 +249,7 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
   fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'),
     JSON.stringify({ seqChain: ['mock/a'] }))
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_ids, a) { adapter = a },
       listProviders: () => ['mock'],
@@ -268,8 +262,8 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
         })()
       },
     },
-    webServer: { register: () => () => {} },
-  }, {})
+  })
+  mod.apply(host.ctx, {})
 
   await drain(adapter.stream({ provider: 'virtual-router', model: 'auto', maxTokens: 8192 }))
   check('maxTokens 透传给上游', seen[0] === 8192)
@@ -284,11 +278,8 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
   const home = makeHome('noeffort')
   fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'),
     JSON.stringify({ seqChain: ['mock/a'] }))
-  const handlers = []
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_ids, a) { adapter = a },
       listProviders: () => ['mock'],
@@ -303,9 +294,9 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
         })()
       },
     },
-    webServer: { register: (r) => handlers.push(r) },
-  }, {})
-  await rpcOf(handlers)('rescan', null)
+  })
+  mod.apply(host.ctx, {})
+  await host.rpc('rescan', null)
 
   let threw = null
   try { await drain(adapter.stream({ provider: 'virtual-router', model: 'auto', reasoningEffort: 'high' })) }
@@ -322,9 +313,7 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
   fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'),
     JSON.stringify({ seqChain: ['mock/a'] }))
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_ids, a) { adapter = a },
       listProviders: () => ['mock'],
@@ -345,8 +334,8 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
         })()
       },
     },
-    webServer: { register: () => () => {} },
-  }, {})
+  })
+  mod.apply(host.ctx, {})
   // 不等扫描，立刻走宿主的 prepareCall → stream 路径
   const prepared = await adapter.prepareCall('virtual-router', 'auto')
   for await (const _ of prepared.stream({ provider: 'virtual-router', model: 'auto', reasoningEffort: 'high' })) { /* drain */ }
@@ -368,9 +357,7 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
   fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'),
     JSON.stringify({ seqChain: ['mock/a'] }))
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_ids, a) { adapter = a },
       listProviders: () => ['mock'],
@@ -387,8 +374,8 @@ const drain = async (stream) => { for await (const _ of stream) { /* drain */ } 
         })()
       },
     },
-    webServer: { register: () => () => {} },
-  }, {})
+  })
+  mod.apply(host.ctx, {})
 
   // 不调 prepareCall，直接 stream（模拟其它插件/HMR 竞态路径）
   await drain(adapter.stream({ provider: 'virtual-router', model: 'auto', reasoningEffort: 'off' }))

@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHostCtx } from './helpers.mjs'
 
 const mod = await import('../dist/index.js')
 
@@ -59,9 +60,7 @@ async function collectChunks(streamImpl, state = {}) {
     JSON.stringify({ seqChain: ['relay/a', 'relay/b'], ...state }))
 
   let adapter = null
-  mod.apply({
-    logger: { info() {}, warn() {}, error() {} },
-    effect: (f) => f(),
+  const host = createHostCtx({
     llm: {
       registerAdapter(_i, a) { adapter = a },
       listProviders: () => ['relay'],
@@ -69,8 +68,8 @@ async function collectChunks(streamImpl, state = {}) {
       resolveModelInfo: async (p, m) => ({ provider: p, id: m, name: m }),
       stream: streamImpl,
     },
-    webServer: { register: () => () => {} },
-  }, {})
+  })
+  mod.apply(host.ctx, {})
   await new Promise((r) => setTimeout(r, 80))
 
   const chunks = []

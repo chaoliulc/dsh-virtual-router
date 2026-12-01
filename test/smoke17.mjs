@@ -2,12 +2,12 @@
 // - 状态文件损坏时插件仍可用（降级到默认值）
 // - 状态写入是原子的（不产生损坏的 JSON）
 // - 过期冷却条目会被清理（内存与状态文件不膨胀）
-// - HTTP 路由拒绝跨站请求（CSRF 防护）
+// - 不再自建 HTTP 路由：来源/体积/方法校验交给宿主 Connection RPC（authority: loopback）
 // 运行：node test/smoke17.mjs
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import http from 'node:http'
+import { createHostCtx } from './helpers.mjs'
 
 const mod = await import('../dist/index.js')
 
@@ -30,11 +30,10 @@ async function mount(stateContent, opts = {}) {
   if (stateContent !== null) {
     fs.writeFileSync(path.join(home, 'dsh-virtual-router', 'state.json'), stateContent)
   }
-  const handlers = []
   const warnings = []
   const disposers = []
   let adapter = null
-  mod.apply({
+  const host = createHostCtx({
     logger: { info() {}, warn: (m) => warnings.push(String(m)), error() {} },
     // 记录 effect 的 dispose 回调，便于测试结束前清理（模拟真实 fiber 卸载）
     effect: (fn) => {
@@ -52,27 +51,17 @@ async function mount(stateContent, opts = {}) {
         yield { type: 'finish', reason: { kind: 'stop' } }
       }),
     },
-    webServer: { register: (r) => handlers.push(r) },
-  }, opts.config ?? {})
+  })
+  mod.apply(host.ctx, opts.config ?? {})
   await new Promise((r) => setTimeout(r, 100))
 
-  const h = handlers.find((x) => x.path === '/virtual-router')
-  const rpc = (endpoint, payload, headers) => new Promise((res) => {
-    const req = new http.IncomingMessage(null)
-    req.method = 'POST'
-    req.url = '/virtual-router/' + endpoint
-    req.headers = headers || { 'content-type': 'application/json' }
-    const rs = { statusCode: 200, writeHead(c) { this.statusCode = c }, end(b) { res({ status: this.statusCode, data: b ? JSON.parse(b) : null }) } }
-    req.push(JSON.stringify(payload ?? null)); req.push(null)
-    h.handler(req, rs)
-  })
   /** 卸载：触发 dispose，flush 并清理定时器，避免污染下一个用例 */
   const dispose = async () => {
     for (const d of disposers.reverse()) {
       try { await d() } catch { /* ignore */ }
     }
   }
-  return { adapter, rpc, home, warnings, stateFile: path.join(home, 'dsh-virtual-router', 'state.json'), dispose }
+  return { adapter, rpc: host.rpc, home, warnings, stateFile: path.join(home, 'dsh-virtual-router', 'state.json'), dispose }
 }
 
 const drain = async (s) => { const o = []; for await (const c of s) o.push(c); return o }
@@ -136,7 +125,7 @@ const drain = async (s) => { const o = []; for await (const c of s) o.push(c); r
   // 加载后 getState 就已过滤掉过期条目
   const before = await rpc('getState', null)
   check('getState 只展示仍在冷却的模型',
-    before.data.value.cooling.length === 1 && before.data.value.cooling[0].modelId === 'p/active')
+    before.value.cooling.length === 1 && before.value.cooling[0].modelId === 'p/active')
 
   // 触发落盘（内部 pruneExpiredCooling）
   await rpc('setConfig', { maxTry: 4 })
@@ -150,30 +139,14 @@ const drain = async (s) => { const o = []; for await (const c of s) o.push(c); r
   await dispose()
 }
 
-// ── 4. CSRF：跨站请求被拒 ──
+// ── 4. 安全：通过 Connection RPC 通道承载（来源校验交给宿主 authority: loopback）──
 {
   const { rpc, dispose } = await mount(JSON.stringify({ seqChain: ['p/m1'] }))
-  const crossSite = await rpc('setConfig', { maxTry: 9 }, {
-    'content-type': 'application/json',
-    'sec-fetch-site': 'cross-site',
-  })
-  check('Sec-Fetch-Site: cross-site 被拒绝', crossSite.status === 403 && !crossSite.data.ok)
-
-  const badOrigin = await rpc('setConfig', { maxTry: 9 }, {
-    'content-type': 'application/json',
-    origin: 'https://evil.example.com',
-  })
-  check('外部 Origin 被拒绝', badOrigin.status === 403 && !badOrigin.data.ok)
-
-  const sameOrigin = await rpc('setConfig', { maxTry: 5 }, {
-    'content-type': 'application/json',
-    origin: 'http://127.0.0.1:3080',
-    'sec-fetch-site': 'same-origin',
-  })
-  check('本机 Origin 放行', sameOrigin.status === 200 && sameOrigin.data.ok)
-
-  const noHeaders = await rpc('getState', null)
-  check('无 Origin 的客户端（如 CLI/curl）放行', noHeaders.status === 200 && noHeaders.data.ok)
+  // 通道注册语义：connection.rpc.handle(channel, handler, {authority:'loopback'})
+  // 跨站/外部 Origin/超大 body 由宿主 Connection 服务守卫，不再由插件自建 HTTP 中间层。
+  const st = await rpc('getState', null)
+  check('RPC 通道可用（getState 正常返回）', st.ok && Array.isArray(st.value?.cooling))
+  check('RPC 信封包含 ok 字段（浏览器端按 ok/error 解包）', Object.prototype.hasOwnProperty.call(st, 'ok'))
   await dispose()
 }
 

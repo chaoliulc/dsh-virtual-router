@@ -5,7 +5,7 @@
 ```bash
 pnpm install
 pnpm build   # tsc 编译到 dist/
-pnpm test    # 201 项 smoke test
+pnpm test    # 203 项 smoke test
 ```
 
 需要 Node.js 22+ 与 pnpm 9+。
