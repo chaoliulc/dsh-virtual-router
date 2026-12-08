@@ -72,7 +72,7 @@ check('导出 Config 且为 schema 函数', typeof mod.Config === 'function')
   const applyIdx = src.indexOf('export function apply')
   const body = src.slice(applyIdx)
   check('适配器通过 ctx 注册（registerAdapter）', body.includes('ctx.llm.registerAdapter') || body.includes('llm.registerAdapter'))
-  check('HTTP 路由包在 ctx.effect 内', /ctx\.effect\(\(\).\s*=>\s*ctx\.webServer\.register/.test(body.replace(/\n\s*/g, ' ')))
+  check('HTTP 路由包在 ctx.effect 内', /ctx\.effect\(\s*\(\)\s*=>\s*(?:ctx\.webServer|webServer)\.register/.test(body.replace(/\n\s*/g, ' ')))
   check('卸载时 flush 状态（ctx.effect dispose）', /ctx\.effect\(/.test(body.replace(/\n\s*/g, ' ')))
 }
 

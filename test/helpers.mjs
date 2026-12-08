@@ -7,19 +7,22 @@ import http from 'node:http'
 export function createHostCtx(overrides) {
   const routes = []
 
+  const webServer = {
+    register: (route) => {
+      routes.push(route)
+      return () => {
+        const i = routes.indexOf(route)
+        if (i >= 0) routes.splice(i, 1)
+      }
+    },
+  }
+
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     effect: (fn) => fn(),
-    // 根作用域插件注入 webServer，注册 prefix 路由
-    webServer: {
-      register: (route) => {
-        routes.push(route)
-        return () => {
-          const i = routes.indexOf(route)
-          if (i >= 0) routes.splice(i, 1)
-        }
-      },
-    },
+    // 根作用域插件通过 ctx.get('webServer') 获取 webServer，注册 prefix 路由
+    get: (name) => (name === 'webServer' ? webServer : undefined),
+    webServer,
     ...(overrides || {}),
   }
 
